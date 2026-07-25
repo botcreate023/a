@@ -8,7 +8,7 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      # Step 1: Maximize space (reduced swap since standard GCC compiling doesn't need heavy LTO memory spikes)
+      # Step 1: Maximize space 
       - name: Maximize Build Space
         uses: easimon/maximize-build-space@master
         with:
@@ -19,6 +19,14 @@ jobs:
           remove-haskell: 'true'
           remove-codeql: 'true'
           remove-docker-images: 'true'
+
+      # NEW STEP: Relocate Docker data root to the maximized workspace partition
+      - name: Configure Docker Data Root
+        run: |
+          sudo systemctl stop docker
+          sudo mkdir -p ${{ github.workspace }}/docker-data
+          echo "{\"data-root\": \"${{ github.workspace }}/docker-data\"}" | sudo tee /etc/docker/daemon.json
+          sudo systemctl start docker
 
       # Step 2: Checkout the repo containing your server's hardware modprobed.db
       - name: Checkout Code
@@ -48,7 +56,6 @@ jobs:
             wget "$RAW_URL/.SRCINFO"
 
             # 4. Enforce structural PKGBUILD mutations for Server environment
-            # Force target optimization strictly to x86-64-v3
             sed -i "s/: \"\${_processor_opt:=}\"/: \"\${_processor_opt:=generic_v3}\"/g" PKGBUILD
             
             # Inject Server Configs over the RC defaults
@@ -61,10 +68,10 @@ jobs:
             sed -i "s/: \"\${_autofdo:=yes}\"/: \"\${_autofdo:=no}\"/g" PKGBUILD
             sed -i "s/: \"\${_propeller:=yes}\"/: \"\${_propeller:=no}\"/g" PKGBUILD
 
-            # Wipe out the CI downscaling functions completely to ensure native environment values
+            # Wipe out the CI downscaling functions completely
             sed -i "/_is_ci_build() {/,/^}/c\\_is_ci_build() {\n    return 1\n}" PKGBUILD
 
-            # Set the package identification suffix manually to distinguish it as your server compilation
+            # Set the package identification suffix
             sed -i "s/_pkgsuffix=\"cachyos-rc-lto\"/_pkgsuffix=\"cachyos-server-rc\"/g" PKGBUILD
             sed -i "s/_pkgsuffix=\"cachyos-rc\"/_pkgsuffix=\"cachyos-server-rc\"/g" PKGBUILD
 

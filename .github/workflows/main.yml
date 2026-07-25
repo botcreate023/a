@@ -1,4 +1,4 @@
-name: Build CachyOS x86-64-v3 Server Package
+name: Build CachyOS x86-64-v3 RC Server Package
 
 on:
   workflow_dispatch:
@@ -8,67 +8,81 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      # Step 1: Reclaim maximum disk space on the host runner (~60GB free)
+      # Step 1: Maximize space (reduced swap since standard GCC compiling doesn't need heavy LTO memory spikes)
       - name: Maximize Build Space
         uses: easimon/maximize-build-space@master
         with:
           root-reserve-mb: 2048
-          swap-size-mb: 4096
+          swap-size-mb: 2048
           remove-dotnet: 'true'
           remove-android: 'true'
           remove-haskell: 'true'
           remove-codeql: 'true'
           remove-docker-images: 'true'
 
-      # Step 2: Spin up the Arch Linux container natively using docker run
-      - name: Fetch and Build Server Kernel
+      # Step 2: Checkout the repo containing your server's hardware modprobed.db
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      # Step 3: Run the custom RC environment container
+      - name: Fetch and Build RC Kernel
         run: |
+          # Copy your hardware database into the root mount path
+          cp my_server_modules.db ${{ github.workspace }}/modprobed.db
+
           docker run --privileged -v ${{ github.workspace }}:/workspace archlinux:latest bash -c '
-            # 1. Install required base systems
+            # 1. Install standard system base packages
             pacman -Syu --noconfirm --needed base-devel git sudo wget
 
-            # 2. Setup the non-root "builder" user
+            # 2. Setup the non-root execution user for makepkg
             useradd -m builder
             echo "builder ALL=(ALL) NOPASSWD: ALL" >> /etc/sudoers
             
-            # 3. Create a clean folder and pull the exact 3 files from the server directory
+            # 3. Create build area and fetch the exact main branch files for the RC package
             mkdir -p /home/builder/build
             cd /home/builder/build
 
-            RAW_URL="https://raw.githubusercontent.com/CachyOS/linux-cachyos/master/linux-cachyos-server"
+            RAW_URL="https://raw.githubusercontent.com/CachyOS/linux-cachyos/master/linux-cachyos-rc"
             wget "$RAW_URL/PKGBUILD"
             wget "$RAW_URL/config"
             wget "$RAW_URL/.SRCINFO"
 
-            # 4. Modify the downloaded PKGBUILD on the fly
-            # Explicitly set architecture optimization strictly to v3
+            # 4. Enforce structural PKGBUILD mutations for Server environment
+            # Force target optimization strictly to x86-64-v3
             sed -i "s/: \"\${_processor_opt:=}\"/: \"\${_processor_opt:=generic_v3}\"/g" PKGBUILD
             
-            # Rip out the CI detection blocks so it runs full performance optimizations
+            # Inject Server Configs over the RC defaults
+            sed -i "s/: \"\${_sched:=cachyos}\"/: \"\${_sched:=eevdf}\"/g" PKGBUILD
+            sed -i "s/: \"\${_preempt:=full}\"/: \"\${_preempt:=lazy}\"/g" PKGBUILD
+            sed -i "s/: \"\${_ticks:=1000}\"/: \"\${_ticks:=300}\"/g" PKGBUILD
+            sed -i "s/: \"\${_cachy_config:=yes}\"/: \"\${_cachy_config:=no}\"/g" PKGBUILD
+            sed -i "s/: \"\${_compiler:=llvm}\"/: \"\${_compiler:=gcc}\"/g" PKGBUILD
+            sed -i "s/: \"\${_use_llvm_lto:=thin}\"/: \"\${_use_llvm_lto:=none}\"/g" PKGBUILD
+            sed -i "s/: \"\${_autofdo:=yes}\"/: \"\${_autofdo:=no}\"/g" PKGBUILD
+            sed -i "s/: \"\${_propeller:=yes}\"/: \"\${_propeller:=no}\"/g" PKGBUILD
+
+            # Wipe out the CI downscaling functions completely to ensure native environment values
             sed -i "/_is_ci_build() {/,/^}/c\\_is_ci_build() {\n    return 1\n}" PKGBUILD
 
-            # Force localmodcfg to vastly reduce driver modules (Crucial to bypass 6-hour timeouts)
-            sed -i "s/: \"\${_localmodcfg:=no}\"/: \"\${_localmodcfg:=yes}\"/g" PKGBUILD
-            
-            # Create an empty db file so it builds a clean, bootable baseline set of modules
-            mkdir -p /home/builder/.config
-            touch /home/builder/.config/modprobed.db
+            # Set the package identification suffix manually to distinguish it as your server compilation
+            sed -i "s/_pkgsuffix=\"cachyos-rc-lto\"/_pkgsuffix=\"cachyos-server-rc\"/g" PKGBUILD
+            sed -i "s/_pkgsuffix=\"cachyos-rc\"/_pkgsuffix=\"cachyos-server-rc\"/g" PKGBUILD
 
-            # Fix permissions for the builder user
+            # Correct read/write file ownerships
             chown -R builder:builder /home/builder/
 
-            # 5. Compile the package natively via makepkg
-            echo "Starting full compilation..."
-            su builder -c "makepkg -s --noconfirm"
+            # 5. Compile package target
+            echo "Starting release candidate server compilation..."
+            su builder -c "makepkg -Csi --skippgpcheck --skipinteg"
 
-            # 6. Copy output .pkg.tar.zst binaries back out to the host workspace volume
+            # 6. Push output Arch package binaries out to the runner workspace volume
             cp *.pkg.tar.zst /workspace/
           '
 
-      # Step 3: Extract the finished installation files from the workspace
-      - name: Upload Native Arch Packages
+      # Step 4: Save your production ready installation artifacts
+      - name: Upload Native RC Arch Packages
         uses: actions/upload-artifact@v4
         with:
-          name: cachyos-server-v3-package
+          name: cachyos-server-rc-v3-packages
           path: |
             *.pkg.tar.zst

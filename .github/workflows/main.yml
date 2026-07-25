@@ -1,0 +1,74 @@
+name: Build CachyOS x86-64-v3 Server Package
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      # Step 1: Reclaim maximum disk space on the host runner (~60GB free)
+      - name: Maximize Build Space
+        uses: easimon/maximize-build-space@master
+        with:
+          root-reserve-mb: 2048
+          swap-size-mb: 4096
+          remove-dotnet: 'true'
+          remove-android: 'true'
+          remove-haskell: 'true'
+          remove-codeql: 'true'
+          remove-docker-images: 'true'
+
+      # Step 2: Fire up the Arch Linux container to execute the build
+      - name: Fetch and Build Server Kernel
+        uses: docker://archlinux:latest
+        options: --privileged
+        run: |
+          # 1. Install required base systems
+          pacman -Syu --noconfirm --needed base-devel git sudo wget
+
+          # 2. Setup the non-root 'builder' user
+          useradd -m builder
+          echo "builder ALL=(ALL) NOPASSWD: ALL" >> /etc/sudoers
+          
+          # 3. Create a clean folder and pull the exact 3 files from the server directory
+          mkdir -p /home/builder/build
+          cd /home/builder/build
+
+          RAW_URL="https://raw.githubusercontent.com/CachyOS/linux-cachyos/master/linux-cachyos-server"
+          wget "$RAW_URL/PKGBUILD"
+          wget "$RAW_URL/config"
+          wget "$RAW_URL/.SRCINFO"
+
+          # 4. Modify the downloaded PKGBUILD on the fly
+          # Explicitly set architecture optimization strictly to v3
+          sed -i 's/: "${_processor_opt:=}"/: "${_processor_opt:=generic_v3}"/g' PKGBUILD
+          
+          # Rip out the CI detection blocks so it runs full performance optimizations
+          sed -i '/_is_ci_build() {/,/^}/c\_is_ci_build() {\n    return 1\n}' PKGBUILD
+
+          # Force localmodcfg to vastly reduce driver modules (Crucial to bypass 6-hour timeouts)
+          sed -i 's/: "${_localmodcfg:=no}"/: "${_localmodcfg:=yes}"/g' PKGBUILD
+          
+          # Create an empty db file so it builds a clean, bootable baseline set of modules
+          mkdir -p /home/builder/.config
+          touch /home/builder/.config/modprobed.db
+
+          # Fix permissions for the builder user
+          chown -R builder:builder /home/builder/
+
+          # 5. Compile the package natively via makepkg
+          echo "Starting full compilation..."
+          su builder -c "makepkg -s --noconfirm"
+
+          # 6. Copy output .pkg.tar.zst binaries to the mounted GitHub workspace
+          cp *.pkg.tar.zst $GITHUB_WORKSPACE/
+
+      # Step 3: Extract the finished installation files
+      - name: Upload Native Arch Packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: cachyos-server-v3-package
+          path: |
+            *.pkg.tar.zst
